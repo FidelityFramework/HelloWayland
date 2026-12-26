@@ -8,7 +8,7 @@ HelloWayland is a "hello world" for native Linux desktop applications compiled b
 
 ## The 19-Line Program
 
-```fsharp
+```clef
 module HelloWayland
 
 open Console
