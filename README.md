@@ -10,8 +10,10 @@ renderer; the submitting thread owns Wayland dispatch, GBM mapping, presentation
 and resize. Listener records and opaque handle options cross generated Farscape
 boundaries. The GPU project continues to select its separate implementation.
 
+The commands assume a `clef` build with the corresponding target and matching platform libraries. The recorded hardware results apply to the original toolchain.
+
 ```sh
-/path/to/Composer compile HelloWayland.fidproj -o targets/CPU-HelloWayland
+clef compile HelloWayland.fidproj -o targets/CPU-HelloWayland
 targets/CPU-HelloWayland
 ```
 
@@ -46,7 +48,7 @@ real pixels.
 From this directory, with sibling BAREWire and Fidelity.Platform repositories:
 
 ```sh
-/path/to/Composer compile HelloWayland.CpuCarriers.fidproj -o targets/CPU-CarrierDemo
+clef compile HelloWayland.CpuCarriers.fidproj -o targets/CPU-CarrierDemo
 targets/CPU-CarrierDemo > targets/cpu-carrier-demo.ppm
 magick targets/cpu-carrier-demo.ppm targets/cpu-carrier-demo.png
 ```
@@ -59,7 +61,7 @@ The native demo and generated image were verified on 2026-09-09.
 
 The headless result does not establish window presentation or compositor release.
 Those are separate acceptance checks for the animated CPU project above. See the
-[integration status and remaining boundary](docs/multi-core-cpu.md) and
+[integration status and remaining boundary](https://forge.spkez.dev/FidelityFramework/HelloWayland/wiki/multi-core-cpu) and
 [native checks](tests/ariel-typed/README.md). The desktop example below records the
 earlier window integration.
 
@@ -69,7 +71,7 @@ HelloWayland is a "hello world" for native Linux desktop applications compiled b
 
 ## The 19-Line Program
 
-```fsharp
+```clef
 module HelloWayland
 
 open Console
