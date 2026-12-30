@@ -12,14 +12,14 @@ HelloWayland is a "hello world" for native Linux desktop applications compiled b
 module HelloWayland
 
 open Console
-open Fidelity.UI.Types
-open Fidelity.UI.Widgets
-open Fidelity.UI.Modifiers
-open Fidelity.Desktop.App
+open UI.Types
+open UI.Widgets
+open UI.Modifiers
+open Desktop.App
 
 [<EntryPoint>]
 let main _ =
-  Console.writeln "HelloWayland: Fidelity.UI Splash"
+  Console.writeln "HelloWayland: UI Splash"
 
   let logo = svgImage "/home/hhh/Pictures/Clef/Clef_logo_full.svg" 320 320
   let title = label "Clef, Native by Design"
@@ -35,30 +35,30 @@ The three declared dependencies transitively expand into a deep stack of generat
 
 ```
 HelloWayland.fidproj
-├── Fidelity.Platform (CPU/Linux/x86_64)
+├── Platform (CPU/Linux/x86_64)
 │  ├── DRM.Types     , Linux DRM ioctl structs and enums
-│  ├── Fidelity.Libc   , Memory (malloc/free/memset/memcpy),
+│  ├── Libc   , Memory (malloc/free/memset/memcpy),
 │  │             IO (openat, write), DynamicLink (dlsym)
-│  └── Fidelity.GBM   , Generic Buffer Management device API
+│  └── GBM   , Generic Buffer Management device API
 │
-├── Fidelity.Desktop (Wayland)
-│  ├── Fidelity.Wayland.Core   , wl_proxy marshalling and listener APIs
-│  ├── Fidelity.Wayland.Protocol , wl_display connect/disconnect/dispatch/roundtrip
-│  ├── Fidelity.Wayland.Bridge
+├── Desktop (Wayland)
+│  ├── Wayland.Core   , wl_proxy marshalling and listener APIs
+│  ├── Wayland.Protocol , wl_display connect/disconnect/dispatch/roundtrip
+│  ├── Wayland.Bridge
 │  │  ├── Protocol  , wl_display_get_registry, wl_compositor_create_surface,
 │  │  │         wl_surface_commit
 │  │  ├── XdgShell  , xdg_wm_base_get_xdg_surface, xdg_surface_get_toplevel,
 │  │  │         xdg_toplevel_set_title, xdg_toplevel_set_app_id
 │  │  └── Callbacks , buildWlRegistryListener, buildXdgWmBaseListener,
 │  │           buildXdgSurfaceListener, buildXdgToplevelListener
-│  ├── Fidelity.Image.Resvg , SVG parsing via resvg (options, fonts, tree)
-│  └── Fidelity.Desktop.App , Application lifecycle (run)
+│  ├── Image.Resvg , SVG parsing via resvg (options, fonts, tree)
+│  └── Desktop.App , Application lifecycle (run)
 │
-└── Fidelity.UI
-  ├── Fidelity.UI.Types   , Color primitives (white, transparent)
-  ├── Fidelity.UI.Widgets  , label, svgImage
-  ├── Fidelity.UI.Modifiers , withColor, withFontSize
-  └── Fidelity.UI.Render  , present (compositing bridge)
+└── UI
+  ├── UI.Types   , Color primitives (white, transparent)
+  ├── UI.Widgets  , label, svgImage
+  ├── UI.Modifiers , withColor, withFontSize
+  └── UI.Render  , present (compositing bridge)
 ```
 
 Every module above is a **generated binding**, Clef type definitions and function signatures produced by Fidelity's code generators from C headers (Wayland, DRM, GBM, resvg) and platform introspection. The application author writes zero FFI boilerplate.
