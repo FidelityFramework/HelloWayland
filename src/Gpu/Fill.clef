@@ -1,0 +1,147 @@
+/// Fill (GPU) - Pure-NTU AMD ROCm HIP zero-copy DMA-BUF substrate over
+/// `Platform.ROCm.Linux`.
+///
+/// Loads `targets/gpu/HelloWaylandKernel.hsaco` (`clef_kernel` compiled from
+/// `Common.Trace.pixel` for gfx1151), imports both Wayland/GBM swapchain
+/// DMA-BUF prime FDs zero-copy into the GPU address space, uploads the
+/// per-frame tile/geometry table, and launches one GPU thread per pixel
+/// directly into the scanout buffer with zero per-frame readback.
+module Fill
+
+open Common.Trace
+open Platform.ROCm.Linux
+open UI.Hosts.Linux.Wayland
+
+let label () : string = "GPU (gfx1151 HSACO via Platform.ROCm.Linux, zero-copy DMA-BUF)"
+
+let plateCss () : string = "#tag-cpu,#drv-cpu-1,#drv-cpu-2{display:none}"
+
+let plateCssLight () : string =
+    "#tag-cpu,#drv-cpu-1,#drv-cpu-2{display:none}#tag-gpu{fill:#3a3a3a !important}#rect1{fill:#3f3f3f !important;fill-opacity:0.88 !important}"
+
+let shadowSteps () : int = 16
+
+let private kernelPath () : string =
+    "/home/hhh/repos/HelloWayland/targets/gpu/HelloWaylandKernel.hsaco"
+
+let private mutable hipInitialized = false
+let private mutable hModule : option<CHandle<unit>> = None
+let private mutable hKernel : option<CHandle<unit>> = None
+let private mutable dTable : option<CHandle<unit>> = None
+let private mutable dTableCap = 0
+let private mutable extBuf0 : option<ImportedExternalMemory> = None
+let private mutable extBuf1 : option<ImportedExternalMemory> = None
+
+let private releaseImportedBuffers () : unit =
+    match extBuf0 with
+    | Some m -> destroyImportedExternalMemory m; extBuf0 <- None
+    | None -> ()
+    match extBuf1 with
+    | Some m -> destroyImportedExternalMemory m; extBuf1 <- None
+    | None -> ()
+
+let private bootstrap () : bool =
+    if hipInitialized then
+        match hKernel with
+        | Some _ -> true
+        | None -> false
+    else
+        if not (initHip ()) then
+            Console.writeln "Fill(GPU): hipInit failed"
+            false
+        else
+            hipInitialized <- true
+            let path = kernelPath ()
+            match loadModule path with
+            | None ->
+                Console.write "Fill(GPU): hipModuleLoad failed for "
+                Console.writeln path
+                false
+            | Some hmod ->
+                hModule <- Some hmod
+                match getFunction hmod "clef_kernel" with
+                | None ->
+                    Console.writeln "Fill(GPU): hipModuleGetFunction failed for clef_kernel"
+                    false
+                | Some fn ->
+                    hKernel <- Some fn
+                    Console.write "Fill(GPU): loaded "
+                    Console.writeln path
+                    true
+
+let resize (count: int) (w: int) (h: int) (stride: int) : bool =
+    let _ = w
+    if not (bootstrap ()) then false
+    else
+        let needed = Trace.tableSize count
+        let tableOk =
+            if needed > dTableCap then
+                match dTable with
+                | Some prev -> freeDeviceBuffer prev; dTable <- None; dTableCap <- 0
+                | None -> ()
+                match allocDeviceBuffer (needed * 8) with
+                | Some ptr ->
+                    dTable <- Some ptr
+                    dTableCap <- needed
+                    true
+                | None ->
+                    Console.writeln "Fill(GPU): hipMalloc failed for frame table"
+                    false
+            else true
+        if not tableOk then false
+        else
+            releaseImportedBuffers ()
+            let fd0 = getDmaBufSlotFd 0
+            let fd1 = getDmaBufSlotFd 1
+            let bytes = stride * h
+            match importDmaBuf fd0 bytes, importDmaBuf fd1 bytes with
+            | Some m0, Some m1 ->
+                extBuf0 <- Some m0
+                extBuf1 <- Some m1
+                Console.writeln "Fill(GPU): swapchain DMA-BUF buffers imported zero-copy"
+                true
+            | Some m0, None ->
+                destroyImportedExternalMemory m0
+                Console.writeln "Fill(GPU): DMA-BUF import failed on slot 1"
+                false
+            | None, Some m1 ->
+                destroyImportedExternalMemory m1
+                Console.writeln "Fill(GPU): DMA-BUF import failed on slot 0"
+                false
+            | None, None ->
+                Console.writeln "Fill(GPU): DMA-BUF import failed on both slots"
+                false
+
+let frame (slot: int) (table: int array) (w: int) (stride: int) : bool =
+    let _ = w
+    if table.Length < 18 then false
+    else
+        let stridePx = table.[0]
+        let tableLen = table.[15]
+        let bandY = table.[16]
+        let bandRows = table.[17]
+        let n = bandRows * stridePx
+        if bandRows <= 0 || stridePx <= 0 || n <= 0 || tableLen <= 0 then true
+        else
+            let extOpt = if slot = 0 then extBuf0 else extBuf1
+            match hKernel, dTable, extOpt with
+            | Some fn, Some devTable, Some extMem ->
+                if not (uploadInt64Array devTable table tableLen) then
+                    Console.writeln "Fill(GPU): hipMemcpyHtoD failed"
+                    false
+                else
+                    let dOut = extMem.DeviceAddr + bandY * stride
+                    let blocks = (n + 255) / 256
+                    launchMemref2Kernel fn blocks 256 devTable tableLen dOut n n
+            | _, _, _ -> false
+
+let fillShutdown () : unit =
+    releaseImportedBuffers ()
+    match dTable with
+    | Some p -> freeDeviceBuffer p; dTable <- None; dTableCap <- 0
+    | None -> ()
+    hKernel <- None
+    match hModule with
+    | Some m -> unloadModule m; hModule <- None
+    | None -> ()
+    hipInitialized <- false

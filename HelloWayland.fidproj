@@ -1,7 +1,7 @@
 [package]
 name = "HelloWayland"
-version = "0.2.0"
-description = "Clef + Fidelity — Native Wayland Splash Screen (UI)"
+version = "0.3.0"
+description = "Clef + Fidelity native Wayland animated 3D logo splash (CPU substrate)"
 authors = ["SpeakEZ Technologies, Inc."]
 license = "MIT"
 
@@ -15,21 +15,26 @@ arch = "x86_64"
 word_size = 64
 
 [dependencies]
-# Platform binding — required for platform context (must be named "platform")
-platform = { path = "../Platform/Profiles/Linux_x86_64_Default/Platform.fidproj" }
-
-# Desktop lifecycle — transitively pulls in Platform.Display, Wayland, DRM, GBM, Libc, resvg
-desktop = { path = "../Desktop/Desktop.Wayland.fidproj" }
-
-# UI framework (widget descriptors, modifiers, rendering bridge)
-ui = { path = "../UI/UI.fidproj" }
+"Platform.Viewport" = { path = "../Platform/Contracts/Platform.Viewport.fidproj" }
+"UI.Window" = { path = "../UI/src/Core/Window/UI.Window.fidproj" }
+"UI.Hosts.Linux.Bindings.Wayland" = { path = "../UI/src/Hosts/Linux/Bindings/Wayland/UI.Hosts.Linux.Bindings.Wayland.fidproj" }
+"UI.Hosts.Linux.Bindings.Gbm" = { path = "../UI/src/Hosts/Linux/Bindings/Gbm/UI.Hosts.Linux.Bindings.Gbm.fidproj" }
+"UI.Hosts.Linux.Wayland" = { path = "../UI/src/Hosts/Linux/Wayland/UI.Hosts.Linux.Wayland.fidproj" }
+"Image.Resvg.Linux" = { path = "../Image/CPU/Linux/x86_64/Image.Resvg.Linux.fidproj" }
 
 [build]
 sources = [
+    "src/Common/Fixed.clef",
+    "src/Common/Geometry.clef",
+    "src/Common/Trace.clef",
+    "src/Common/Model.clef",
+    "src/Common/Anim.clef",
+    "src/Cpu/Fill.clef",
+    "src/Common/Host.clef",
     "src/Main.clef"
 ]
-output = "HelloWayland"
+output = "CPU-HelloWayland"
 output_kind = "console"
 
 [link]
-libraries = ["wayland-client", "drm", "gbm", "resvg"]
+libraries = ["wayland-client", "gbm", "resvg"]

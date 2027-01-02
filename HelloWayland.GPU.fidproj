@@ -1,0 +1,42 @@
+[package]
+name = "HelloWayland.GPU"
+version = "0.3.0"
+description = "Clef + Fidelity native Wayland animated 3D logo splash (AMD ROCm gfx1151 zero-copy GPU substrate)"
+authors = ["SpeakEZ Technologies, Inc."]
+license = "MIT"
+
+[compilation]
+target = "cpu"
+
+[platform]
+runtime_model = "libc"
+os = "linux"
+arch = "x86_64"
+word_size = 64
+
+[dependencies]
+"Platform.Viewport" = { path = "../Platform/Contracts/Platform.Viewport.fidproj" }
+"Platform.ROCm.Linux" = { path = "../Platform/Environments/Linux/x86_64/ROCm/Platform.ROCm.Linux.fidproj" }
+"UI.Window" = { path = "../UI/src/Core/Window/UI.Window.fidproj" }
+"UI.Hosts.Linux.Bindings.Wayland" = { path = "../UI/src/Hosts/Linux/Bindings/Wayland/UI.Hosts.Linux.Bindings.Wayland.fidproj" }
+"UI.Hosts.Linux.Bindings.Gbm" = { path = "../UI/src/Hosts/Linux/Bindings/Gbm/UI.Hosts.Linux.Bindings.Gbm.fidproj" }
+"UI.Hosts.Linux.Wayland" = { path = "../UI/src/Hosts/Linux/Wayland/UI.Hosts.Linux.Wayland.fidproj" }
+"Image.Resvg.Linux" = { path = "../Image/CPU/Linux/x86_64/Image.Resvg.Linux.fidproj" }
+
+[build]
+sources = [
+    "src/Common/Fixed.clef",
+    "src/Common/Geometry.clef",
+    "src/Common/Trace.clef",
+    "src/Common/Model.clef",
+    "src/Common/Anim.clef",
+    "src/Gpu/Fill.clef",
+    "src/Common/Host.clef",
+    "src/MainGpu.clef"
+]
+output = "GPU-HelloWayland"
+output_kind = "console"
+
+[link]
+libraries = ["wayland-client", "gbm", "resvg"]
+archives = ["/opt/rocm/lib/libamdhip64.so"]

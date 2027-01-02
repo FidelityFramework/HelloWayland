@@ -1,0 +1,31 @@
+[package]
+name = "HelloWaylandKernel"
+version = "0.2.0"
+description = "Clef GPU raytracer kernel entry targeting AMD gfx1151 code object"
+authors = ["SpeakEZ Technologies, Inc."]
+license = "MIT"
+
+[compilation]
+target = "gpu"
+
+[platform]
+runtime_model = "rocm"
+os = "linux"
+arch = "x86_64"
+word_size = 64
+
+[dependencies]
+
+[build]
+sources = [
+    "src/Common/Fixed.clef",
+    "src/Common/Geometry.clef",
+    "src/Common/Trace.clef",
+    "src/Gpu/Kernel.clef",
+    "src/Gpu/KernelMain.clef"
+]
+output = "gpu/HelloWaylandKernel"
+output_kind = "console"
+
+[link]
+libraries = []

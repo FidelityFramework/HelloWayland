@@ -1,0 +1,16 @@
+/// GPU-HelloWayland - AMD Radeon gfx1151 zero-copy DMA-BUF edition.
+///
+/// Identical host shell, window, animation, and 3D geometry to CPU-HelloWayland;
+/// swaps only `src/Gpu/Fill.clef` over `Platform.ROCm.Linux` to dispatch the
+/// compiled Clef HSACO kernel directly into the Wayland scanout DMA-BUF.
+module MainGpu
+
+open Common.Host
+
+[<EntryPoint>]
+let main (args: string array) : int =
+    Console.writeln "GPU-HelloWayland: Clef kernel on AMD Radeon iGPU"
+    Console.write "  fill: "
+    Console.writeln (Fill.label ())
+    let opts = parseOptions args
+    run "GPU-HelloWayland" opts

@@ -1,0 +1,67 @@
+/// Fill (CPU) - Pure-NTU software rasterizer walking `Common.Trace.pixel`.
+///
+/// One of two files providing `module Fill`; the fidproj chooses which is
+/// compiled. This build links no ROCm and never touches a GPU device.
+module Fill
+
+open Common.Trace
+open UI.Hosts.Linux.Bindings.Wayland.Sys
+open UI.Hosts.Linux.Bindings.Gbm
+open UI.Hosts.Linux.Wayland
+
+let label () : string = "CPU (Common.Trace, walked)"
+
+let plateCss () : string = "#tag-gpu,#drv-gpu-1,#drv-gpu-2{display:none}"
+
+let plateCssLight () : string =
+    "#tag-gpu,#drv-gpu-1,#drv-gpu-2{display:none}#tag-cpu{fill:#3a3a3a !important}#rect1{fill:#3f3f3f !important;fill-opacity:0.88 !important}"
+
+let shadowSteps () : int = 16
+
+let resize (count: int) (w: int) (h: int) (stride: int) : bool =
+    let _ = count
+    let _ = w
+    let _ = h
+    let _ = stride
+    true
+
+/// Walk `Common.Trace.pixel` over the glyph band and stream directly into the
+/// mapped GBM scanout region via `mapBufferRegionForWrite` + `mempcpyBytes`.
+let frame (slot: int) (table: int array) (w: int) (stride: int) : bool =
+    if table.Length < 18 || w <= 0 || stride < w * 4 then false
+    else
+        let stridePx = table.[0]
+        let bandY = table.[16]
+        let bandRows = table.[17]
+        let n = bandRows * stridePx
+        if bandRows <= 0 || stridePx <= 0 || n <= 0 then true
+        else
+            match getDmaBufSlotBo slot with
+            | None -> false
+            | Some bo ->
+                match mapBufferRegionForWrite bo 0 bandY w bandRows with
+                | None -> false
+                | Some mb ->
+                    let dstStride = if mb.Stride >= w * 4 then mb.Stride else stride
+                    let rowBytes : int array = Array.zeroCreate dstStride
+                    let mutable cursor : option<CHandle<unit>> = Some mb.Pixels
+                    let mutable ok = true
+                    let mutable row = 0
+                    while ok && row < bandRows do
+                        let rowBase = row * stridePx
+                        let mutable x = 0
+                        while x < w do
+                            let px = Trace.pixel (rowBase + x) table n
+                            writeU32LE rowBytes (x * 4) px
+                            x <- x + 1
+                        match cursor with
+                        | Some p ->
+                            match mempcpyBytes p rowBytes dstStride with
+                            | Some nxt -> cursor <- Some nxt
+                            | None -> ok <- false
+                        | None -> ok <- false
+                        row <- row + 1
+                    unmapBuffer bo mb
+                    ok
+
+let fillShutdown () : unit = ()

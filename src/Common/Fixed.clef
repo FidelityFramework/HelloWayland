@@ -1,0 +1,105 @@
+/// Common.Fixed — integer fixed-point math primitives
+///
+/// The Fidelity toolchain has no libm binding and float lowering is
+/// unproven end-to-end, so everything here is integer fixed-point:
+/// Q8 (1/256) for coordinates and distances, Q12 (1/4096) for
+/// unit-scale values (radians, trig, normals, blend weights).
+///
+/// Division by a power of two is used for scaling throughout, which reads
+/// closer to the algebra than a shift does. Shifts are available — see
+/// Composer's 07_BitsTest sample — and are used below where the intent is
+/// genuinely a bit position rather than a division.
+module Common.Fixed
+
+/// Clamp v into [lo, hi].
+let clamp (v: int) (lo: int) (hi: int) : int =
+    if v < lo then lo
+    elif v > hi then hi
+    else v
+
+/// Linear interpolation from a to b by t8 in Q8 (0..256).
+let lerp8 (a: int) (b: int) (t8: int) : int =
+    a + ((b - a) * t8) / 256
+
+/// Integer square root (floor) via Newton iteration. n >= 0.
+/// Polynomial smooth minimum over a window k.
+///
+/// Where a and b are further apart than k this is exactly min. Where they
+/// are close it dips *below* both, most at a = b, by k/4. That dip is the
+/// whole point: folding surface depths with this instead of min turns the
+/// crease where two surfaces meet into a fillet, because material is added
+/// in the valley and the term decays to nothing outside the window — so a
+/// join can be rounded without the surfaces bulging anywhere else.
+let smin (a: int) (b: int) (k: int) : int =
+    if k <= 0 then (if a < b then a else b)
+    else
+        let h = clamp (2048 + (2048 * (b - a)) / k) 0 4096
+        let m = b + ((a - b) * h) / 4096
+        m - (k * h * (4096 - h)) / 16777216
+
+/// Square root, seeded then refined a fixed four times. This is called
+/// several times per candidate primitive per pixel, so the iteration count
+/// is the tracer's inner cost: an open Newton loop from x = n takes a
+/// division per halving (a dozen for a Q24 argument), whereas a seed within
+/// a factor of two converges to integer precision in four.
+///
+/// The ladder runs to 2^36 because the tracer works in true 3D. The camera
+/// sits 66560 Q8 logo units off the projection plane, so |p - eye|^2 for a
+/// point anywhere on the glyph reaches ~1.4e10 — three rungs past where a
+/// screen-space tracer ever had to go. A seed that is too small does not
+/// fail loudly; four Newton steps from 8192 leave sqrt(1.4e10) short by a
+/// factor of three, which reads as geometry in the wrong place rather than
+/// as an error.
+let isqrt (n: int) : int =
+    if n <= 0 then 0
+    else
+        // Rungs at 2^4k, seeds at 2^(2k+1) — twice the root of each rung's
+        // lower bound, which holds the seed within a factor of two of the
+        // true root and is what lets four Newton steps suffice.
+        //
+        // One piecewise expression, largest rung first. It was nine ordered
+        // `if n > t then y <- s else ()` statements whose correctness rested
+        // on the last write winning. See docs/form-and-integrity.md.
+        let mutable y =
+            if   n > (1 <<< 36) then 524288
+            elif n > (1 <<< 32) then 131072
+            elif n > (1 <<< 28) then 32768
+            elif n > (1 <<< 24) then 8192
+            elif n > (1 <<< 20) then 2048
+            elif n > (1 <<< 16) then 512
+            elif n > (1 <<< 12) then 128
+            elif n > (1 <<< 8)  then 32
+            elif n > (1 <<< 4)  then 8
+            else 4
+        if y > 0 then y <- (y + n / y) / 2
+        if y > 0 then y <- (y + n / y) / 2
+        if y > 0 then y <- (y + n / y) / 2
+        if y > 0 then y <- (y + n / y) / 2
+        if y * y > n then y - 1 else y
+
+/// Smoothstep t*t*(3 - 2t) in Q8: input 0..256, output 0..256.
+/// Ease-in-out for the pivot oscillation (zero velocity at extremes).
+let smoothstep8 (t8: int) : int =
+    let t2 = t8 * t8
+    (t2 * (768 - 2 * t8)) / 65536
+
+/// Smoothstep in Q10 (input 0..1024, output 0..1024) — finer easing
+/// steps for per-millisecond animation phases. Staged to stay in int32:
+/// t2 <= 1024 after rescale, product <= 1024 * 3072.
+let smoothstep10 (t10: int) : int =
+    let t2 = (t10 * t10) / 1024
+    (t2 * (3072 - 2 * t10)) / 1024
+
+/// sin(theta) for small angles via theta - theta^3/6.
+/// Q12 in/out; accurate to ~4e-5 for |theta| <= 0.5 rad.
+let sinSmall12 (theta12: int) : int =
+    let t2 = (theta12 * theta12) / 4096
+    let t3 = (t2 * theta12) / 4096
+    theta12 - t3 / 6
+
+/// cos(theta) for small angles via 1 - theta^2/2 + theta^4/24.
+/// Q12 in/out; accurate to ~2e-5 for |theta| <= 0.5 rad.
+let cosSmall12 (theta12: int) : int =
+    let t2 = (theta12 * theta12) / 4096
+    let t4 = (t2 * t2) / 4096
+    4096 - t2 / 2 + t4 / 24

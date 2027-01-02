@@ -1,115 +1,49 @@
 # HelloWayland
 
-A minimal Wayland splash screen written in **Clef** using the **Fidelity** framework, demonstrating how a 19-line program pulls in an entire native desktop stack through generated library bindings.
+A native Linux Wayland animated 3D Clef logo application written in **Clef** on the **Fidelity** framework, demonstrating one shared Pure-NTU application running identically on both CPU and AMD Radeon GPU (`gfx1151`) substrates.
 
-## What This Demonstrates
+[Issues](https://forge.brdpt.dev/FidelityFramework/HelloWayland/issues) | [Milestones](https://forge.brdpt.dev/FidelityFramework/HelloWayland/milestones) | [UI Composite](https://forge.brdpt.dev/FidelityFramework/UI) | [Platform](https://forge.brdpt.dev/FidelityFramework/Platform) | [Image](https://forge.brdpt.dev/FidelityFramework/Image)
 
-HelloWayland is a "hello world" for native Linux desktop applications compiled by Fidelity. The application source is tiny, but behind the scenes the compiler resolves three dependency packages that collectively provide ~19,500 generated PSG nodes, which are then tree-shaken down to ~1,450 reachable definitions and lowered through MLIR to a single native ELF binary.
+## Architecture
 
-## The 19-Line Program
+`HelloWayland` contains zero local FFI declarations (`[<FidelityExtern>]`) and composes directly over three framework libraries:
 
-```clef
-module HelloWayland
+- **`FidelityFramework/UI`**: `UI.Window`, `UI.Hosts.Linux.Bindings.Wayland`, `UI.Hosts.Linux.Bindings.Gbm`, and `UI.Hosts.Linux.Wayland` (Wayland registry, XDG Shell toplevel, compositor-paced `wl_surface.frame` callbacks, and linear `ABGR8888` GBM/DMA-BUF swapchain).
+- **`FidelityFramework/Platform`**: `Platform.Viewport` (shared logical viewport contract) and `Platform.ROCm.Linux` (AMD ROCm HIP host driver, HSACO module loading, zero-copy DMA-BUF external memory import, and kernel launch for the GPU build).
+- **`FidelityFramework/Image`**: `Image.Resvg.Linux` (SVG splash backdrop rasterization with CSS substrate plate selection).
 
-open Console
-open UI.Types
-open UI.Widgets
-open UI.Modifiers
-open Desktop.App
+Both executables share the exact same host shell (`src/Common/Host.clef`), animation curve (`src/Common/Anim.clef`), 3D Clef logo geometry (`src/Common/Model.clef`), and sphere-traced pixel definition (`src/Common/Trace.clef`). Only the `.fidproj` manifest swaps the `Fill` substrate module:
 
-[<EntryPoint>]
-let main _ =
-  Console.writeln "HelloWayland: UI Splash"
+- **`HelloWayland.fidproj` (CPU)**: selects `src/Cpu/Fill.clef`, walking `Common.Trace.pixel` into the mapped GBM glyph band with zero ROCm linkage.
+- **`HelloWayland.GPU.fidproj` (GPU)**: selects `src/Gpu/Fill.clef`, loading `targets/gpu/HelloWaylandKernel.hsaco` (`clef_kernel`), importing both Wayland/GBM DMA-BUF prime FDs zero-copy via `Platform.ROCm.Linux`, and dispatching one GPU thread per pixel directly into scanout memory.
 
-  let logo = svgImage "/home/hhh/Pictures/Clef/Clef_logo_full.svg" 320 320
-  let title = label "Clef, Native by Design"
-        |> withColor (white ())
-        |> withFontSize 18
+## Build
 
-  App.run "HelloWayland" logo title
+```sh
+# CPU build (zero ROCm dependency)
+clef build HelloWayland.fidproj --no-cache
+
+# GPU build (AMD ROCm HIP zero-copy DMA-BUF)
+clef build HelloWayland.GPU.fidproj --no-cache
 ```
 
-## Generated Library Stack
+## Run
 
-The three declared dependencies transitively expand into a deep stack of generated bindings:
+```sh
+# Interactive run (close window to exit)
+./build/HelloWayland
+LD_LIBRARY_PATH=/opt/rocm/lib ./build/HelloWayland.GPU
 
-```
-HelloWayland.fidproj
-├── Platform (CPU/Linux/x86_64)
-│  ├── DRM.Types     , Linux DRM ioctl structs and enums
-│  ├── Libc   , Memory (malloc/free/memset/memcpy),
-│  │             IO (openat, write), DynamicLink (dlsym)
-│  └── GBM   , Generic Buffer Management device API
-│
-├── Desktop (Wayland)
-│  ├── Wayland.Core   , wl_proxy marshalling and listener APIs
-│  ├── Wayland.Protocol , wl_display connect/disconnect/dispatch/roundtrip
-│  ├── Wayland.Bridge
-│  │  ├── Protocol  , wl_display_get_registry, wl_compositor_create_surface,
-│  │  │         wl_surface_commit
-│  │  ├── XdgShell  , xdg_wm_base_get_xdg_surface, xdg_surface_get_toplevel,
-│  │  │         xdg_toplevel_set_title, xdg_toplevel_set_app_id
-│  │  └── Callbacks , buildWlRegistryListener, buildXdgWmBaseListener,
-│  │           buildXdgSurfaceListener, buildXdgToplevelListener
-│  ├── Image.Resvg , SVG parsing via resvg (options, fonts, tree)
-│  └── Desktop.App , Application lifecycle (run)
-│
-└── UI
-  ├── UI.Types   , Color primitives (white, transparent)
-  ├── UI.Widgets  , label, svgImage
-  ├── UI.Modifiers , withColor, withFontSize
-  └── UI.Render  , present (compositing bridge)
-```
-
-Every module above is a **generated binding**, Clef type definitions and function signatures produced by Fidelity's code generators from C headers (Wayland, DRM, GBM, resvg) and platform introspection. The application author writes zero FFI boilerplate.
-
-## Compilation Pipeline
-
-The `targets/intermediates/` directory captures the full nanopass pipeline:
-
-| Stage | File | Description |
-|-------|------|-------------|
-| 1 | `01_psg0.json` | Initial PSG after parsing (~19,500 nodes from all dependencies) |
-| 2 | `02_intrinsic_recipes.json` | Intrinsic elaboration (e.g. `Convert.toUNativeInt` elimination) |
-| 3 | `03_psg1.json` | PSG after intrinsic rewrites |
-| 4 | `04_saturation_recipes.json` | Saturation pass, 105 Baker recipes (UnionCase, Match, etc.) |
-| 5 | `05_psg2.json` | PSG after saturation |
-| 6 | `06_coeffects.json` | Coeffect analysis, mutability tracking, loop variable detection |
-| 7 | `07_output.mlir` | Pre-optimization MLIR |
-| 8 | `08_after_declaration_collection.mlir` | Post declaration collection |
-| 9 | `10_output.mlir` | Final MLIR (~2,400 lines) lowered to native code |
-
-## Native Linking
-
-The final binary links against four shared libraries, no runtime, no VM:
-
-```toml
-[link]
-libraries = ["wayland-client", "drm", "gbm", "resvg"]
-```
-
-```
-$ file targets/HelloWayland
-ELF 64-bit LSB executable, x86-64, dynamically linked, for GNU/Linux 4.4.0
-```
-
-## Project Structure
-
-```
-HelloWayland/
-├── src/
-│  └── Main.clef         # Application source (19 lines)
-├── HelloWayland.fidproj      # Package manifest and dependency declarations
-└── targets/
-  ├── HelloWayland        # Native ELF binary
-  └── intermediates/       # Full nanopass pipeline artifacts
+# Light theme or bounded frame run
+./build/HelloWayland --light-mode --frames 15
+LD_LIBRARY_PATH=/opt/rocm/lib ./build/HelloWayland.GPU --light-mode --frames 120
 ```
 
 ## Prerequisites
 
-- [Farscape](https://github.com/FidelityFramework/Farscape) binding generator
-- Wayland compositor (Hyprland, Sway, GNOME, etc.)
-- System libraries: `wayland-client`, `libdrm`, `libgbm`, `resvg`
+- `clef` `0.7+` native toolchain
+- Wayland compositor with `xdg_wm_base` and `zwp_linux_dmabuf_v1` (e.g. Hyprland, Sway)
+- System libraries: `libwayland-client`, `libgbm`, `libresvg`, and `/opt/rocm/lib/libamdhip64.so` (GPU build)
 
 ## License
 

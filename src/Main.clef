@@ -1,19 +1,15 @@
-/// HelloWayland — Clef + Fidelity Native Wayland Splash Screen
-module HelloWayland
+/// CPU-HelloWayland - software-rasterized 3D animated Clef logo on Wayland.
+///
+/// Consumes `UI.Hosts.Linux.Wayland`, `UI.Hosts.Linux.Bindings.Gbm`, `UI.Window`,
+/// `Platform.Viewport`, and `Image.Resvg.Linux` with zero local FFI and zero ROCm.
+module Main
 
-open Console
-open UI.Types
-open UI.Widgets
-open UI.Modifiers
-open Desktop.App
+open Common.Host
 
 [<EntryPoint>]
-let main _ =
-    Console.writeln "HelloWayland: UI Splash"
-    // image is square
-    let logo = svgImage "/home/hhh/Pictures/Clef/Clef_logo_full.svg" 512 512
-    let title = label "Clef — Native by Design"
-                |> withColor (white ())
-                |> withFontSize 18
-
-    App.run "HelloWayland" logo title
+let main (args: string array) : int =
+    Console.writeln "CPU-HelloWayland: software rasterizer"
+    Console.write "  fill: "
+    Console.writeln (Fill.label ())
+    let opts = parseOptions args
+    run "CPU-HelloWayland" opts

@@ -1,0 +1,352 @@
+/// Common.Host - Pure-NTU shared Wayland presentation shell over
+/// `UI.Hosts.Linux.Wayland`, `UI.Hosts.Linux.Bindings.Gbm`, `UI.Window`,
+/// `Platform.Viewport`, and `Image.Resvg.Linux`.
+///
+/// Both `CPU-HelloWayland` and `GPU-HelloWayland` execute this exact shell;
+/// the `.fidproj` manifest selects `src/Cpu/Fill.clef` or `src/Gpu/Fill.clef`.
+module Common.Host
+
+open Platform.Viewport
+open UI.Window
+open UI.Hosts.Linux.Bindings.Wayland.Sys
+open UI.Hosts.Linux.Bindings.Gbm
+open UI.Hosts.Linux.Wayland
+open Image.Resvg.Linux
+open Common.Fixed
+open Common.Model
+open Common.Anim
+open Common.Trace
+
+type RunOptions = {
+    LightMode: bool
+    MaxFrames: int
+}
+
+let private parsePositiveInt (s: string) : int =
+    if s.Length = 0 then 0
+    else
+        let mutable acc = 0
+        let mutable ok = true
+        let mutable i = 0
+        while ok && i < s.Length do
+            let c = int s.[i]
+            if c >= 48 && c <= 57 then
+                acc <- acc * 10 + (c - 48)
+            else
+                ok <- false
+            i <- i + 1
+        if ok && acc > 0 then acc else 0
+
+let parseOptions (args: string array) : RunOptions =
+    let mutable light = false
+    let mutable maxFrames = 0
+    let mutable i = 0
+    while i >= 0 && i < args.Length do
+        let a = args.[i]
+        if a = "--light-mode" then
+            light <- true
+        elif a = "--dark-mode" then
+            light <- false
+        elif a = "--frames" && i + 1 >= 0 && i + 1 < args.Length then
+            let nxt = i + 1
+            if nxt >= 0 && nxt < args.Length then
+                maxFrames <- parsePositiveInt args.[nxt]
+            i <- i + 1
+        i <- i + 1
+    { LightMode = light; MaxFrames = maxFrames }
+
+let private backdropArgb (light: bool) : int =
+    if light then Trace.backgroundLight () else Trace.backgroundDark ()
+
+/// Composites the premultiplied RGBA8888 splash SVG plate over the solid
+/// backdrop into both DMA-BUF swapchain buffers once per window size.
+let private seedSwapchainBackdrop (splashOpt: option<int array>) (w: int) (h: int) (stride: int) (splashX: int) (splashY: int) (bg: int) : bool =
+    let bgR = bg &&& 255
+    let bgG = (Bits.shrUnsigned bg 8) &&& 255
+    let bgB = (Bits.shrUnsigned bg 16) &&& 255
+    let splashW = 460
+    let splashH = 700
+    let safeStride = if stride > 0 then stride else 1
+    let rowBytes : int array = Array.zeroCreate safeStride
+    let mutable ok = stride > 0 && w > 0 && h > 0
+    let mutable slot = 0
+    while ok && slot < 2 do
+        match getDmaBufSlotBo slot with
+        | None -> ok <- false
+        | Some bo ->
+            match mapBufferForWrite bo w h with
+            | None -> ok <- false
+            | Some mb ->
+                let dstStride = if mb.Stride >= w * 4 then mb.Stride else stride
+                let mutable cursor : option<CHandle<unit>> = Some mb.Pixels
+                let mutable y = 0
+                while ok && y < h do
+                    let sy = y - splashY
+                    let inSplashY = sy >= 0 && sy < splashH
+                    let mutable x = 0
+                    while x < w do
+                        let mutable outPx = bg
+                        if inSplashY then
+                            let sx = x - splashX
+                            if sx >= 0 && sx < splashW then
+                                match splashOpt with
+                                | Some pix ->
+                                    let idx = sy * splashW + sx
+                                    if idx >= 0 && idx < pix.Length then
+                                        let sp = pix.[idx]
+                                        let sa = (Bits.shrUnsigned sp 24) &&& 255
+                                        if sa > 0 then
+                                            let sr = sp &&& 255
+                                            let sg = (Bits.shrUnsigned sp 8) &&& 255
+                                            let sb = (Bits.shrUnsigned sp 16) &&& 255
+                                            let inv = 255 - sa
+                                            let r = sr + (bgR * inv + 127) / 255
+                                            let g = sg + (bgG * inv + 127) / 255
+                                            let b = sb + (bgB * inv + 127) / 255
+                                            let cr = if r > 255 then 255 else r
+                                            let cg = if g > 255 then 255 else g
+                                            let cb = if b > 255 then 255 else b
+                                            outPx <- (255 <<< 24) ||| (cb <<< 16) ||| (cg <<< 8) ||| cr
+                                | None -> ()
+                        writeU32LE rowBytes (x * 4) outPx
+                        x <- x + 1
+                    match cursor with
+                    | Some p ->
+                        match mempcpyBytes p rowBytes dstStride with
+                        | Some nxt -> cursor <- Some nxt
+                        | None -> ok <- false
+                    | None -> ok <- false
+                    y <- y + 1
+                unmapBuffer bo mb
+        slot <- slot + 1
+    ok
+
+let private configureLayout (samples: int array) (count: int) (ctx: int array) (w: int) (h: int) : int * int =
+    // Compute model bounding box in Q8 logo units.
+    let mutable gx0 = 1000000
+    let mutable gy0 = 1000000
+    let mutable gx1 = 0 - 1000000
+    let mutable gy1 = 0 - 1000000
+    let mutable k = 0
+    while k < count && (k * 6 + 2) < samples.Length do
+        let sx = samples.[k * 6 + 0]
+        let sy = samples.[k * 6 + 1]
+        let sr = samples.[k * 6 + 2]
+        if sx - sr < gx0 then gx0 <- sx - sr
+        if sy - sr < gy0 then gy0 <- sy - sr
+        if sx + sr > gx1 then gx1 <- sx + sr
+        if sy + sr > gy1 then gy1 <- sy + sr
+        k <- k + 1
+
+    let splashW = 460
+    let textTop = 355
+    let textH = 310
+    let splashX = (w - splashW) / 2
+    let slotW = Fixed.clamp (w - 80) 220 420
+    let availForSlot = h - textH - 80
+    let slotH = Fixed.clamp (if availForSlot > 0 then availForSlot else 260) 220 340
+    let gap = slotH / 10
+    let assemblyH = slotH + gap + textH
+    let assemblyY = Fixed.clamp ((h - assemblyH) / 2) 0 h
+    let splashY = assemblyY + slotH + gap - textTop
+
+    let ext8x = if gx1 > gx0 then gx1 - gx0 else 1
+    let ext8y = if gy1 > gy0 then gy1 - gy0 else 1
+    let kx = if ext8x > 0 then (slotW * 4096 * 256) / ext8x else 4096
+    let ky = if ext8y > 0 then (slotH * 4096 * 256) / ext8y else 4096
+    let kFit = if kx < ky then kx else ky
+    let k12 = (kFit * 9) / 10
+    if ctx.Length >= 16 then
+        ctx.[13] <- k12
+        let cxPx = w / 2
+        let cyPx = assemblyY + slotH / 2
+        ctx.[6] <- cxPx * 256 - (k12 * ((gx0 + gx1) / 2)) / 4096
+        ctx.[7] <- cyPx * 256 - (k12 * ((gy0 + gy1) / 2)) / 4096
+        ctx.[8] <- w
+        Anim.boundsOf samples count ctx k12
+        ctx.[0] <- Fixed.clamp ctx.[0] 0 w
+        ctx.[1] <- Fixed.clamp ctx.[1] 0 h
+        ctx.[2] <- Fixed.clamp ctx.[2] 0 w
+        ctx.[3] <- Fixed.clamp ctx.[3] 0 h
+    (splashX, splashY)
+
+let private rebuildForSize (splashOpt: option<int array>) (samples: int array) (count: int) (ctx: int array) (w: int) (h: int) (light: bool) : bool =
+    if not (ensureDmaBufSwapchain "/dev/dri/renderD128" w h) then
+        Console.writeln "Host: failed to allocate GBM/DMA-BUF swapchain"
+        false
+    else
+        let stride = getDmaBufStride ()
+        let (splashX, splashY) = configureLayout samples count ctx w h
+        if not (seedSwapchainBackdrop splashOpt w h stride splashX splashY (backdropArgb light)) then
+            Console.writeln "Host: failed to seed backdrop"
+            false
+        elif not (Fill.resize count w h stride) then
+            Console.writeln "Host: Fill.resize failed"
+            false
+        else
+            true
+
+let private renderFrameIntoSlot (slot: int) (samples: int array) (count: int) (table: int array) (ctx: int array) (w: int) (h: int) (stride: int) (theta: int) (light: bool) : bool =
+    if ctx.Length < 16 || stride <= 0 then false
+    else
+        let stridePx = stride / 4
+        let ct = Fixed.cosSmall12 theta
+        let st = Fixed.sinSmall12 theta
+        let rx0 = ctx.[0]
+        let ry0 = ctx.[1]
+        let rx1 = ctx.[2]
+        let ry1 = ctx.[3]
+        let bandY = Fixed.clamp ry0 0 h
+        let bandEnd = Fixed.clamp ry1 bandY h
+        let bandRows = bandEnd - bandY
+        let ox8 = ctx.[6]
+        let oy8 = ctx.[7]
+        let k12 = ctx.[13]
+        let bg = backdropArgb light
+        let amb = if light then Trace.ambientLight () else Trace.ambientDark ()
+        Trace.fillTable table samples count stridePx h ox8 oy8 ct st w
+                        rx0 ry0 rx1 ry1 bandY bandRows
+                        (Model.anchorCount ()) k12 (Fill.shadowSteps ()) bg amb
+        Fill.frame slot table w stride
+
+/// Runs the animated 3D Clef logo splash on Wayland over `UI.Hosts.Linux.Wayland`.
+let run (title: string) (opts: RunOptions) : int =
+    let cfg = createWindowConfig title 750 900
+    if not (openToplevel cfg "dev.fidelity.hellowayland") then
+        Console.writeln "Host: failed to open Wayland toplevel"
+        1
+    else
+        let g = globalsSummary ()
+        if not g.HasDmaBuf then
+            Console.writeln "Host: compositor did not advertise zwp_linux_dmabuf_v1"
+            closeSession ()
+            1
+        else
+            let css = if opts.LightMode then Fill.plateCssLight () else Fill.plateCss ()
+            let splashOpt =
+                rasterizeStyledPixels "/home/hhh/repos/HelloWayland/assets/splash_noglyph.svg" 460 700 css
+            match splashOpt with
+            | Some _ -> Console.writeln "Host: splash SVG rasterized via Image.Resvg.Linux (460x700)"
+            | None -> Console.writeln "Host: splash SVG unavailable, continuing with solid backdrop"
+
+            let samples : int array = Array.zeroCreate (512 * 6)
+            let count = Model.build samples
+            if count <= 0 then
+                Console.writeln "Host: model build failed"
+                closeSession ()
+                1
+            else
+                Console.write "Host: model primitives="
+                Console.writeln (Format.int count)
+                let tSize = Trace.tableSize count
+                let table : int array = Array.zeroCreate (if tSize > 0 then tSize else 1)
+                let ctx : int array = Array.zeroCreate 16
+
+                let vp0 = currentViewport ()
+                let mutable curW = if vp0.Width > 0 then Fixed.clamp vp0.Width 480 4096 else 750
+                let mutable curH = if vp0.Height > 0 then Fixed.clamp vp0.Height 720 4096 else 900
+                let _ = consumeResizePending ()
+
+                if not (rebuildForSize splashOpt samples count ctx curW curH opts.LightMode) then
+                    Fill.fillShutdown ()
+                    closeSession ()
+                    1
+                else
+                    // Render and commit initial frame 0 with frame callback to start compositor pacing.
+                    let mutable stride = getDmaBufStride ()
+                    let initTheta = Anim.angleAt 1000
+                    if not (renderFrameIntoSlot 0 samples count table ctx curW curH stride initTheta opts.LightMode) then
+                        Console.writeln "Host: initial frame render failed"
+                        Fill.fillShutdown ()
+                        closeSession ()
+                        1
+                    else
+                        let _ = presentDmaBufSlot 0 0 0 curW curH true
+                        let _ = roundtrip ()
+                        Console.write "Host: running "
+                        Console.write (Format.int curW)
+                        Console.write "x"
+                        Console.write (Format.int curH)
+                        if opts.MaxFrames > 0 then
+                            Console.write " (max_frames="
+                            Console.write (Format.int opts.MaxFrames)
+                            Console.writeln ")"
+                        else
+                            Console.writeln " (close window to exit)"
+
+                        let mutable front = 0
+                        let mutable latched = false
+                        let mutable firstMs = 0
+                        let mutable fpsMarkMs = 0
+                        let mutable frames = 1
+                        let mutable running = opts.MaxFrames = 0 || frames < opts.MaxFrames
+
+                        while running do
+                            let rc = stepEvents 100
+                            if rc < 0 || isClosing () then
+                                running <- false
+                            elif consumeFrameReady () then
+                                let ms0 = getLastFrameMs ()
+                                let ms = if ms0 < 0 then ms0 + 65536 * 65536 else ms0
+                                if not latched then
+                                    latched <- true
+                                    firstMs <- ms
+                                    fpsMarkMs <- ms
+                                let d0 = ms - firstMs
+                                let elapsed = if d0 < 0 then d0 + 65536 * 65536 else d0
+                                let theta = Anim.angleAt (elapsed + 1000)
+
+                                let mutable resized = false
+                                if consumeResizePending () then
+                                    let vp = currentViewport ()
+                                    let nw = Fixed.clamp vp.Width 480 4096
+                                    let nh = Fixed.clamp vp.Height 720 4096
+                                    if nw <> curW || nh <> curH then
+                                        curW <- nw
+                                        curH <- nh
+                                        resized <- true
+                                        if not (rebuildForSize splashOpt samples count ctx curW curH opts.LightMode) then
+                                            running <- false
+                                        else
+                                            stride <- getDmaBufStride ()
+                                            front <- 0
+
+                                if running then
+                                    let back = if resized then 0 else (if front = 0 then 1 else 0)
+                                    if not (renderFrameIntoSlot back samples count table ctx curW curH stride theta opts.LightMode) then
+                                        running <- false
+                                    else
+                                        let dmgX = if resized then 0 else ctx.[0]
+                                        let dmgY = if resized then 0 else ctx.[1]
+                                        let dmgW = if resized then curW else (ctx.[2] - ctx.[0])
+                                        let dmgH = if resized then curH else (ctx.[3] - ctx.[1])
+                                        if not (presentDmaBufSlot back dmgX dmgY dmgW dmgH true) then
+                                            running <- false
+                                        else
+                                            front <- back
+                                            frames <- frames + 1
+                                            let dt0 = ms - fpsMarkMs
+                                            let dt = if dt0 < 0 then dt0 + 65536 * 65536 else dt0
+                                            if frames % 60 = 0 && dt > 0 then
+                                                let fps = 60000 / dt
+                                                fpsMarkMs <- ms
+                                                Console.write "Host: ~"
+                                                Console.write (Format.int fps)
+                                                Console.writeln " fps"
+                                            if opts.MaxFrames > 0 && frames >= opts.MaxFrames then
+                                                running <- false
+
+                        let totalDt0 = getLastFrameMs () - firstMs
+                        let totalDt = if totalDt0 < 0 then totalDt0 + 65536 * 65536 else totalDt0
+                        Console.write "Host: completed frames="
+                        Console.write (Format.int frames)
+                        if latched && totalDt > 0 && frames > 1 then
+                            let avgFps = ((frames - 1) * 1000) / totalDt
+                            Console.write " elapsed_ms="
+                            Console.write (Format.int totalDt)
+                            Console.write " avg_fps="
+                            Console.write (Format.int avgFps)
+                        Console.writeln ""
+                        Fill.fillShutdown ()
+                        closeSession ()
+                        0
